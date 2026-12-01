@@ -21,6 +21,8 @@ jobs:
   metadata:
     runs-on: ubuntu-latest
     if: ${{ github.actor == 'dependabot[bot]' }}
+    # Bounds a hung action: on timeout auto-merge still runs and holds the PR.
+    timeout-minutes: 5
     outputs:
       update-type: ${{ steps.meta.outputs.update-type }}
     permissions:
@@ -29,7 +31,7 @@ jobs:
     steps:
       - name: Fetch dependabot metadata
         id: meta
-        uses: dependabot/fetch-metadata@08eff52bf64351f401fb50d4972fa95b9f2c2d1b # v2.4.0
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -49,9 +51,14 @@ jobs:
           set -euo pipefail
           hold() {
             echo "::notice::Held for a human: $1"
-            # An earlier push may have armed auto-merge; switch it off. Any gh error fails the job.
-            armed="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
-            if [ "$armed" = true ]; then
+            # Head and arming state in one read; any gh error fails the job.
+            state="$(gh pr view "$PR_URL" --json headRefOid,autoMergeRequest --jq '"\(.headRefOid) \(.autoMergeRequest != null)"')"
+            # A newer push owns the decision and gets its own run; never undo its arming.
+            if [ "${state% *}" != "$HEAD_SHA" ]; then
+              exit 0
+            fi
+            # An earlier push may have armed auto-merge for this head; switch it off.
+            if [ "${state#* }" = true ]; then
               gh pr merge --disable-auto "$PR_URL"
             fi
             exit 0
