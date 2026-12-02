@@ -17,7 +17,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use fs2::FileExt;
-use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -61,9 +60,12 @@ pub fn ensure_keypair(data_dir: &Path) -> Result<SigningKey> {
         let seed: [u8; SEED_LEN] = raw.try_into().map_err(|_| anyhow!("seed slice copy"))?;
         return Ok(SigningKey::from_bytes(&seed));
     }
-    let key = SigningKey::generate(&mut OsRng);
-    write_private(&key_path, &key.to_bytes())?;
-    Ok(key)
+    // A seed straight from the OS CSPRNG is exactly what
+    // SigningKey::generate draws; this avoids pinning a rand_core version.
+    let mut seed = [0u8; SEED_LEN];
+    getrandom::fill(&mut seed).map_err(|e| anyhow!("OS random source: {e}"))?;
+    write_private(&key_path, &seed)?;
+    Ok(SigningKey::from_bytes(&seed))
 }
 
 #[cfg(unix)]

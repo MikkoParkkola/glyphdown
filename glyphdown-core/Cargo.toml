@@ -13,8 +13,8 @@ path = "src/main.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
-ed25519-dalek = { version = "2", features = ["std", "rand_core"] }
-rand_core = { version = "0.6", features = ["std"] }
+ed25519-dalek = "3"
+getrandom = "0.4"
 sha2 = "0.10"
 blake2 = "0.10"
 regex-lite = "0.1"
