@@ -17,7 +17,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use fs2::FileExt;
-use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -61,9 +60,12 @@ pub fn ensure_keypair(data_dir: &Path) -> Result<SigningKey> {
         let seed: [u8; SEED_LEN] = raw.try_into().map_err(|_| anyhow!("seed slice copy"))?;
         return Ok(SigningKey::from_bytes(&seed));
     }
-    let key = SigningKey::generate(&mut OsRng);
-    write_private(&key_path, &key.to_bytes())?;
-    Ok(key)
+    // A seed straight from the OS CSPRNG is exactly what
+    // SigningKey::generate draws; this avoids pinning a rand_core version.
+    let mut seed = [0u8; SEED_LEN];
+    getrandom::fill(&mut seed).map_err(|e| anyhow!("OS random source: {e}"))?;
+    write_private(&key_path, &seed)?;
+    Ok(SigningKey::from_bytes(&seed))
 }
 
 #[cfg(unix)]
@@ -400,6 +402,87 @@ mod tests {
                 .iter()
                 .any(|f| f.reason.contains("chain break"))
         );
+    }
+
+    /// Three attestations written by the ed25519-dalek 2.2.0 build
+    /// (curve25519-dalek 4.1.3) with `FIXTURE_SEED`. Upgrading the
+    /// signature crate must leave every existing log verifiable.
+    const DALEK2_LOG: &str = include_str!("../tests/fixtures/attestations_dalek2.jsonl");
+    /// Test-only seed (bytes 0x00..0x1f) the fixture was signed with.
+    const FIXTURE_SEED: [u8; SEED_LEN] = {
+        let mut s = [0u8; SEED_LEN];
+        let mut i = 0;
+        while i < SEED_LEN {
+            s[i] = i as u8;
+            i += 1;
+        }
+        s
+    };
+
+    fn fixture_records() -> Vec<Attestation> {
+        DALEK2_LOG
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn dalek2_signed_log_still_verifies() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(data_paths(tmp.path()).1, DALEK2_LOG).unwrap();
+        let report = verify_log(tmp.path()).unwrap();
+        assert_eq!(report.total, 3);
+        assert_eq!(report.ok, 3, "failures: {:?}", report.failures);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+    }
+
+    #[test]
+    fn new_record_extends_dalek2_chain_with_existing_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (key_path, log_path) = data_paths(tmp.path());
+        std::fs::write(&key_path, FIXTURE_SEED).unwrap();
+        std::fs::write(&log_path, DALEK2_LOG).unwrap();
+        let rec = attest(tmp.path(), "sess-fixture", 3, b"payload three", None).unwrap();
+        assert_eq!(rec.public_key_hex, fixture_records()[0].public_key_hex);
+        let report = verify_log(tmp.path()).unwrap();
+        assert_eq!(report.total, 4);
+        assert_eq!(report.ok, 4);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+    }
+
+    #[test]
+    fn dalek2_fixture_tamper_is_detected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut recs = fixture_records();
+        recs[1].arc_event_index += 1;
+        let body: String = recs
+            .iter()
+            .map(|r| serde_json::to_string(r).unwrap() + "\n")
+            .collect();
+        std::fs::write(data_paths(tmp.path()).1, body).unwrap();
+        let report = verify_log(tmp.path()).unwrap();
+        assert_eq!(report.ok, 2);
+        assert_eq!(report.failures.len(), 1);
+        assert!(report.failures[0].reason.contains("signature mismatch"));
+    }
+
+    #[test]
+    fn signing_encoding_matches_dalek2() {
+        let key = SigningKey::from_bytes(&FIXTURE_SEED);
+        let recs = fixture_records();
+        assert_eq!(recs.len(), 3);
+        for r in recs {
+            let m = signing_payload(
+                &r.arc_session,
+                r.arc_event_index,
+                &r.payload_sha256,
+                r.prefix_hash.as_deref(),
+                r.signed_at_epoch,
+                &r.prev_chain_hash,
+            );
+            assert_eq!(hex::encode(key.verifying_key().to_bytes()), r.public_key_hex);
+            assert_eq!(hex::encode(key.sign(&m).to_bytes()), r.signature_hex);
+        }
     }
 
     #[test]
