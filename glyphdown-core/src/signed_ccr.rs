@@ -402,6 +402,72 @@ mod tests {
         );
     }
 
+    /// Three attestations written by the ed25519-dalek 2.2.0 build
+    /// (curve25519-dalek 4.1.3) with `FIXTURE_SEED`. Upgrading the
+    /// signature crate must leave every existing log verifiable.
+    const DALEK2_LOG: &str = include_str!("../tests/fixtures/attestations_dalek2.jsonl");
+    /// Test-only seed (bytes 0x00..0x1f) the fixture was signed with.
+    const FIXTURE_SEED: [u8; SEED_LEN] = {
+        let mut s = [0u8; SEED_LEN];
+        let mut i = 0;
+        while i < SEED_LEN {
+            s[i] = i as u8;
+            i += 1;
+        }
+        s
+    };
+
+    fn fixture_records() -> Vec<Attestation> {
+        DALEK2_LOG
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn dalek2_signed_log_still_verifies() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(data_paths(tmp.path()).1, DALEK2_LOG).unwrap();
+        let report = verify_log(tmp.path()).unwrap();
+        assert_eq!(report.total, 3);
+        assert_eq!(report.ok, 3, "failures: {:?}", report.failures);
+    }
+
+    #[test]
+    fn dalek2_fixture_tamper_is_detected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut recs = fixture_records();
+        recs[1].arc_event_index += 1;
+        let body: String = recs
+            .iter()
+            .map(|r| serde_json::to_string(r).unwrap() + "\n")
+            .collect();
+        std::fs::write(data_paths(tmp.path()).1, body).unwrap();
+        let report = verify_log(tmp.path()).unwrap();
+        assert_eq!(report.ok, 2);
+        assert_eq!(report.failures.len(), 1);
+        assert!(report.failures[0].reason.contains("signature mismatch"));
+    }
+
+    #[test]
+    fn signing_encoding_matches_dalek2() {
+        let key = SigningKey::from_bytes(&FIXTURE_SEED);
+        let recs = fixture_records();
+        assert_eq!(recs.len(), 3);
+        for r in recs {
+            let m = signing_payload(
+                &r.arc_session,
+                r.arc_event_index,
+                &r.payload_sha256,
+                r.prefix_hash.as_deref(),
+                r.signed_at_epoch,
+                &r.prev_chain_hash,
+            );
+            assert_eq!(hex::encode(key.verifying_key().to_bytes()), r.public_key_hex);
+            assert_eq!(hex::encode(key.sign(&m).to_bytes()), r.signature_hex);
+        }
+    }
+
     #[test]
     fn keypair_persists_across_calls() {
         let tmp = tempfile::tempdir().unwrap();
