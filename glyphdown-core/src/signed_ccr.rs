@@ -433,6 +433,21 @@ mod tests {
         let report = verify_log(tmp.path()).unwrap();
         assert_eq!(report.total, 3);
         assert_eq!(report.ok, 3, "failures: {:?}", report.failures);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+    }
+
+    #[test]
+    fn new_record_extends_dalek2_chain_with_existing_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (key_path, log_path) = data_paths(tmp.path());
+        std::fs::write(&key_path, FIXTURE_SEED).unwrap();
+        std::fs::write(&log_path, DALEK2_LOG).unwrap();
+        let rec = attest(tmp.path(), "sess-fixture", 3, b"payload three", None).unwrap();
+        assert_eq!(rec.public_key_hex, fixture_records()[0].public_key_hex);
+        let report = verify_log(tmp.path()).unwrap();
+        assert_eq!(report.total, 4);
+        assert_eq!(report.ok, 4);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
     }
 
     #[test]
